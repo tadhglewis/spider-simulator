@@ -7,7 +7,7 @@
 export const REMIX = {
   // The shared kitchen on Open Web Arcade. It needs our multiplayer server, so a remix sets this to false:
   // then the game opens with the timed hunt, alone against the clock.
-  openKitchen: true,
+  openKitchen: false,
 
   texts: {
     title: ['Spider', 'Simulator'], // the two lines of the title, also the name of the page
