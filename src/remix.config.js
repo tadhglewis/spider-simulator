@@ -5,7 +5,7 @@
 // Colours written as [red, green, blue] go from 0 to 1 and are linear, so they look brighter than the numbers
 // suggest: [.05, .3, .13] is a strong green. Colours written as 0xrrggbb are the ones you know from the web.
 export const REMIX = {
-  // The shared kitchen on Open Web Arcade. It needs our multiplayer server, so a remix sets this to false:
+  // The shared kitchen. It needs a multiplayer server, here the one of Devs Listened, so a remix sets this to false:
   // then the game opens with the timed hunt, alone against the clock.
   openKitchen: true,
 

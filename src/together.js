@@ -1,11 +1,8 @@
 // The two ways to play, in the menu: in the open kitchen with everybody who is there, or a hunt alone against the clock.
 import {$, flow, show, swap} from './hud.js'
-import {roomOf, OPEN} from './net/wire.js'
 
-// The link for a friend. Everybody is in the same kitchen, so it only names a room if this is one of its own.
-export const link = room => { const name = roomOf(room); return 'https://openwebarcade.com/games/spider-simulator' + (name === OPEN ? '' : '?room=' + name) }
 export const STORY = 'One kitchen, open to everybody.\nHunt flies. Mind the swatter.'
-const OVER = {none: 'Only on Open Web Arcade', full: 'It is full right now', elsewhere: 'Open in another tab', refused: 'It could not be reached'}
+const OVER = {full: 'It is full right now', elsewhere: 'Open in another tab', refused: 'It could not be reached'}
 // Who is there, in a few words. `net` is null for who hunts alone.
 export function company(net) {
   if (!net) return ''
@@ -26,8 +23,9 @@ async function copy(text) {
   return done || !!await navigator.clipboard?.writeText(text).then(() => true, () => false)
 }
 
-// screen() names the one that is open, net() is the kitchen, change(room) goes there, or away from it with null. start() begins.
-export function createTogether({room, able, screen, net, change, start}) {
+// screen() names the one that is open, net() is the kitchen, change(true) goes there, change(false) leaves it. start() begins, and halt()
+// ends what is being played, back at the menu. `door` is the way in, see net/wire.js, and without it there is only the timed hunt.
+export function createTogether({door, able, screen, net, change, start, halt}) {
   const alone = $('#story').textContent, hunt = $('#label').textContent; let busy = false, last = 0, why = '', copied = 0
   $('#table').hidden = !able; if (able) { $('#story').textContent = STORY; $('#label').textContent = 'Play'; $('#togetherLabel').textContent = 'Timed hunt'; show($('#invite'), true) } // while it loads nobody sees them change
   function draw() {
@@ -38,22 +36,31 @@ export function createTogether({room, able, screen, net, change, start}) {
   }
   async function go(there) {
     why = ''; busy = there; draw()
-    try { await change(there ? room || OPEN : null) } catch (e) { console.error(e); why = OVER.refused } finally { busy = false }
+    try { await change(there) } catch (e) { console.error(e); why = OVER.refused } finally { busy = false }
     draw(); return !why
   }
   async function invite() {
-    clearTimeout(copied); const done = await copy(link(room))
-    if (done) { swap($('#inviteLabel'), 'Link copied'); copied = setTimeout(() => swap($('#inviteLabel'), 'Invite a friend'), 2200) } else if (screen() === 'menu') flow($('#menu'), () => swap($('#story'), link(room))) // to copy by hand
+    if (door.sdk.invite()) return // the site has a sheet with the link, a code and a QR code
+    const link = door.sdk.room?.link; if (!link) return
+    clearTimeout(copied); const done = await copy(link)
+    if (done) { swap($('#inviteLabel'), 'Link copied'); copied = setTimeout(() => swap($('#inviteLabel'), 'Invite a friend'), 2200) } else if (screen() === 'menu') flow($('#menu'), () => swap($('#story'), link)) // to copy by hand
   }
   // The other way to play, at once.
   $('#together').onclick = async () => { if (!busy && await go(!net())) start() }; $('#invite').onclick = invite
+  // Play with friends, in the menu around the game. While it loads, open() goes there by itself.
+  if (able) door.arrived = async room => {
+    if (screen() === 'loading') return
+    if (net()) { net().wire.move(room); return }
+    if (busy) return
+    if (await go(true) && screen() !== 'menu') halt()
+  }
   return {
     draw,
     open: async () => { if (able) await go(true) },
     // Looks now and then. A kitchen that is gone for good is left when nobody is hunting in it, and Play is the timed hunt again.
     step(real) {
       if (!able || (last += real) < .4 || busy || screen() === 'play' || screen() === 'pause' || screen() === 'loading') return; last = 0
-      if (ended(net())) { why = company(net()); change(null); draw() }
+      if (ended(net())) { why = company(net()); change(false); draw() }
       if (net()) swap($('#company'), company(net()))
     }
   }

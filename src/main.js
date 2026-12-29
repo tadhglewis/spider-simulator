@@ -29,7 +29,8 @@ import {createTubes, glance, story} from './show.js'
 import {createOrbit} from './orbit.js'
 import {blank, take, run, fade, hunted, ROUND, DODGE} from './round.js'
 import {createWait} from './wait.js'
-import {createTogether} from './together.js'
+import {createTogether, STORY} from './together.js'
+import {createDoor} from './net/wire.js'
 import {LOOK, files} from './phone.js'
 import {createTape, keep} from './net/tape.js'
 import {REMIX} from './remix.config.js'
@@ -215,16 +216,17 @@ $('#open').onclick = openNotes; $('#shut').onclick = shut; $('#again').onclick =
 count(); document.body.classList.toggle('arcade', !!window.OWA)
 // The open kitchen takes the places of the flies and the swatter, and gives them back.
 let own = null, asked = 0
-async function enter(room) {
+async function enter(there) {
   const mine = ++asked; if (net) { net.leave(); net = null; ({flies, swatter} = own) }
-  if (room !== null) {
+  if (there) {
     const {join} = await import('./net/join.js'); if (mine !== asked) return
-    own = {flies, swatter}; net = join({room, dev: import.meta.env.DEV, game, scene, camera, bvh: world.bvh, player, flies, swatter, caught, beaten: name => finish('fight', name), earn, onBeat: trials.win, tufts, struckFrom, dressTag, toast, hint, audio, exposed: at => exposed(at), coarse, tape, shelf: window.OWA?.ghosts}); ({flies, swatter} = net)
+    own = {flies, swatter}; net = join({door, game, scene, camera, bvh: world.bvh, player, flies, swatter, caught, beaten: name => finish('fight', name), earn, onBeat: trials.win, tufts, struckFrom, dressTag, toast, hint, audio, exposed: at => exposed(at), coarse, tape, shelf: window.OWA?.ghosts}); ({flies, swatter} = net)
   }
   if (TEST) Object.assign(window, {net, flies, swatter})
 }
-const able = REMIX.openKitchen && (!!window.OWA?.realtime || query.has('room'))
-const together = createTogether({room: query.get('room'), able, screen: () => game.screen, net: () => net, change: enter, start() { if (game.screen !== 'play') { setScreen('menu'); begin() } }})
+const door = REMIX.openKitchen ? createDoor(window.DevsListened) : null, able = !!door
+const together = createTogether({door, able, screen: () => game.screen, net: () => net, change: enter, start() { if (game.screen !== 'play') { setScreen('menu'); begin() } },
+  halt() { hint(''); menu('over', ...texts.title, STORY, 'Play') }})
 // The arcade's frame opens no new windows by itself: the page around it does it for the game.
 if (window.OWA?.open) $('#maker').onclick = e => { e.preventDefault(); OWA.open($('#maker').href) }; else if (window.OWA) $('#maker').removeAttribute('href')
 

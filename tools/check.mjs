@@ -18,6 +18,7 @@ const bad = []
 async function open(phone) {
   const page = await (await browser.newContext({viewport: {width: 844, height: 390}, isMobile: phone, hasTouch: phone})).newPage()
   page.on('pageerror', e => bad.push(e.message)); page.on('console', m => { if (m.type() === 'error') bad.push(m.text() + ' ' + m.location().url) })
+  await page.route('https://devslistened.tadhglewis.com/**', r => r.fulfill({contentType: 'text/javascript', body: ''})) // arcade.js stands in for it
   await page.addInitScript(() => {
     window.draws = 0; for (const k of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) WebGL2RenderingContext.prototype[k] = () => { window.draws++ }
   })
@@ -89,8 +90,8 @@ try {
   await unlucky.keyboard.up('Space'); await unlucky.close()
   step('tips stay off after a reload, discoveries stay in the notebook, and tips can return at pause')
   // Through an invitation or not: Play is the open kitchen. The timed hunt is one press away, and so is the way back, also from the pause.
-  const guest = await open(); await guest.addInitScript(() => { window.OWA = {realtime: {session: () => new Promise(() => {})}} })
-  await guest.goto(url + '?room=tea', {waitUntil: 'commit'}); await at(guest, 'menu'); const says = p => p.evaluate(() => ['#label', '#story', '#company', '#togetherLabel'].map(k => document.querySelector(k).textContent)), clock = p => p.evaluate(() => getComputedStyle(document.querySelector('#clock')).display !== 'none')
+  const guest = await open(); await guest.addInitScript(() => { window.OWA = {}; window.DevsListened = {withFriends() {}, publicRooms: () => new Promise(() => {})} })
+  await guest.goto(url, {waitUntil: 'commit'}); await at(guest, 'menu'); const says = p => p.evaluate(() => ['#label', '#story', '#company', '#togetherLabel'].map(k => document.querySelector(k).textContent)), clock = p => p.evaluate(() => getComputedStyle(document.querySelector('#clock')).display !== 'none')
   assert.deepEqual(await says(guest), ['Play', STORY, 'Opening the kitchen', 'Timed hunt']); await guest.click('#together'); await at(guest, 'play'); assert.equal(await clock(guest), true)
   // The first hunt waits 40 game seconds. Slow software rendering advances at most 50 ms per frame.
   await guest.waitForFunction(() => +document.querySelector('#time').textContent < 75, null, {timeout: 180000, polling: 100})

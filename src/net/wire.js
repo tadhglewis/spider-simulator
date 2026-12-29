@@ -1,32 +1,15 @@
-// The connection to the arcade's realtime server, protocol version 1: a ticket from the page around the game,
-// a room, one state of up to 16 numbers per player, and small events for everybody else. See PROTOCOL.md in owa-realtime.
-export const GAME = 'spider-simulator', AGAIN = [1000, 2000, 4000, 8000, 15000], ANSWER = 8000, REPLACED = 4409, FINAL = [REPLACED, 4426, 4503], EVENTS = 18
-// Everybody is in one kitchen. A link with ?room= opens one of its own for whoever has that link. The table people were invited
-// to before there was one kitchen for all was called breakfast, so that link leads here too.
-export const OPEN = 'kitchen'
-export const roomOf = room => { const name = String(room ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 30).replace(/^-+|-+$/g, ''); return !name || name === 'breakfast' ? OPEN : name }
-// Its name on the server. The -w keeps a page that is still open with the old game, with its rounds and its clock, away from this one.
-export const worldOf = room => { const name = roomOf(room); return name === OPEN ? OPEN : name + '-w' }
-const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v), number = id => typeof id === 'string' && /^[0-9a-z]{1,8}$/.test(id) ? parseInt(id, 36) : 0
-const player = p => isObject(p) && number(p.id) ? {id: number(p.id), name: String(p.name ?? '').slice(0, 24) || 'Spider', state: Array.isArray(p.state) ? p.state : []} : null
+// The connection to the rooms of Devs Listened, over the SDK that index.html loads. Every player sets two values: `n`, the
+// number the game knows them by, and `s`, their state of 16 numbers. Small events go to everybody else.
+// Our own kitchen needs no host from the SDK: the players settle that among themselves, see table.js.
+export const AGAIN = [1000, 2000, 4000, 8000, 15000], EVENTS = 18, SEATS = 16, KITCHENS = 9
+// Everybody is in one kitchen, so it has one fixed code and two who come at once can't open one each. When it is full there is
+// a next one. Another code keeps pages with another protocol away, and previews of the game out of the real kitchen.
+export const kitchen = (n = 1, host = globalThis.location?.hostname ?? '') => (host.split('.')[0].includes('--') ? 'SPIDERT' : 'SPIDER') + (n > 1 ? n : '')
+const TOP = 899_999_999 // recorded rivals have the numbers above, see join.js
+const KEY = 'spider-kitchen' // the friends' kitchen this tab is in, to find back there after a reload
 
-// A message the game can use, or null.
-export function read(text) {
-  let m; try { m = JSON.parse(text) } catch { return null }
-  if (!isObject(m)) return null
-  switch (m.t) {
-    case 'welcome': return number(m.id) ? {t: m.t, id: number(m.id), room: String(m.room ?? ''), players: (Array.isArray(m.players) ? m.players : []).map(player).filter(Boolean)} : null
-    case 'join': { const p = player(m.player); return p && {t: m.t, player: p} }
-    case 'leave': return number(m.id) ? {t: m.t, id: number(m.id)} : null
-    case 'event': return number(m.from) && isObject(m.e) ? {t: m.t, from: number(m.from), e: m.e} : null
-    case 'snap': return Number.isFinite(m.time) && Array.isArray(m.players) ? {t: m.t, time: m.time, players: m.players.filter(r => Array.isArray(r) && number(r[0])).map(([id, ...s]) => [number(id), s])} : null
-    case 'error': return {t: m.t, code: String(m.code ?? '')}
-  }
-  return null
-}
-
-// The clock on the server, read from its snapshots. A message can only be late, never early, so the least late of
-// the last few is the one to believe. Small corrections are eased in. Returns how far it jumped, if it had to.
+// The clock on the server. A message can only be late, never early, so the least late of the last few is the one to believe.
+// Small corrections are eased in. Returns how far it jumped, if it had to.
 export function createClock(start = 0) {
   let offset = start, set = false; const seen = []
   return {get set() { return set }, at: now => now + offset, forget() { seen.length = 0 },
@@ -37,48 +20,95 @@ export function createClock(start = 0) {
     }}
 }
 
-// A ticket from Open Web Arcade: from its shim in a hosted game, or from the page that frames this one.
-export async function ticket(win, {dev = false} = {}) {
-  const usable = r => isObject(r) && typeof r.ticket === 'string' && typeof r.server === 'string' && r.server.startsWith('wss://') ? {server: r.server, ticket: r.ticket} : null
-  if (dev) { const q = new URLSearchParams(win.location.search), server = q.get('mp'); if (server && /^ws:\/\/(127\.0\.0\.1|localhost)[:/]/.test(server)) return {server, ticket: 'dev:' + (q.get('name') || 'Spider ' + Math.floor(Math.random() * 1e4)).slice(0, 24)} }
-  if (win.OWA?.realtime?.session) return usable(await Promise.resolve().then(() => win.OWA.realtime.session()).catch(() => null))
-  if (win.parent === win) return null
-  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
-  return new Promise(done => {
-    const end = r => { win.removeEventListener('message', hear); clearTimeout(timer); done(r) }
-    const hear = e => { if (e.source === win.parent && isObject(e.data) && e.data.owa === 'realtime-ticket' && e.data.id === id) end(e.data.ok === true ? usable(e.data) : null) }
-    const timer = setTimeout(() => end(null), ANSWER); win.addEventListener('message', hear); win.parent.postMessage({owa: 'realtime-ticket', id}, '*')
-  })
+// The way in: to the kitchen of friends if there is one, or else to the open one. There is one door per page, and it adds
+// "Play with friends" to the menu around the game. Friends who start that way get a kitchen of their own.
+export function createDoor(sdk, {store, host} = {}) {
+  if (!sdk) return null
+  const options = {maxPlayers: SEATS, get name() { return sdk.name || 'Spider' }}
+  try { store ??= sessionStorage } catch {}
+  const memory = {get() { try { return store.getItem(KEY) } catch { return null } }, set(code) { try { code ? store.setItem(KEY, code) : store.removeItem(KEY) } catch {} }}
+  const number = code => 1 + Array.from({length: KITCHENS}, (_, i) => kitchen(i + 1, host)).indexOf(code) // 0 for one of friends
+  const door = {friends: null, arrived: () => {}, sdk, forget() { memory.set(null) }, find}
+  let coming = !!sdk.invitedTo, waiting = []
+  const settle = () => { coming = false; for (const go of waiting.splice(0)) go() }
+  sdk.withFriends(options, room => {
+    memory.set(number(room.code) ? null : room.code)
+    door.friends = room; room.on('end', () => { if (door.friends === room) door.friends = null }); settle(); door.arrived(room)
+  }, settle) // the site says why it didn't work, and then there is still the open kitchen
+  // Gives {room, n}, n being the number of the open kitchen or 0 for one of friends. Throws what join() throws.
+  async function find() {
+    if (coming) await new Promise(go => waiting.push(go))
+    const theirs = () => ({room: door.friends, n: number(door.friends.code)})
+    if (door.friends) return theirs()
+    const code = memory.get(); if (code) try { return {room: await sdk.join({...options, code, create: true}), n: 0} } catch (e) { if (e.reason === 'offline') throw e; memory.set(null) }
+    const full = (await sdk.publicRooms()).filter(r => r.players >= r.maxPlayers).map(r => r.code)
+    for (let n = 1; n <= KITCHENS; n++) {
+      const code = kitchen(n, host); if (full.includes(code)) continue
+      if (door.friends) return theirs() // opened while this was looking
+      try { return {room: await sdk.join({...options, code, create: true}), n} } catch (e) {
+        if (door.friends) return theirs()
+        if (e.reason !== 'full') throw e
+      }
+    }
+    throw Object.assign(new Error('Every kitchen is full'), {reason: 'full'})
+  }
+  return door
 }
 
-// on: {status(name, detail), message(m, now)}. Status is connecting, online, offline, or for good: none, full, elsewhere, refused.
-export function createWire({world, session, on, open = url => new WebSocket(url), clock = createClock(), now = () => performance.now()}) {
-  let socket = null, tries = 0, over = false, timer = 0; const sent = []
-  const write = m => { if (socket?.readyState !== 1) return false; socket.send(JSON.stringify(m)); return true }
+// on: {status(name, detail), message(m, now)}. Status is connecting, online, offline, or for good: full, elsewhere, refused.
+export function createWire({door, on, clock = createClock(), now = () => performance.now()}) {
+  let room = null, ready = false, tries = 0, over = false, timer = 0, turn = 0, me = 0, detail = ''; const sent = [], ids = new Map() // ids: the players the game knows, and their numbers
+  const say = m => on.message(m, now()), online = () => ready && door.sdk.room === room
+  const shown = p => !p.away && Array.isArray(p.s) && Number.isInteger(p.n) && p.n > 0 && p.n <= TOP
+  const seen = p => ({id: p.n, name: String(p.name ?? '').slice(0, 24) || 'Spider', state: p.s})
+  const finish = status => { over = true; hush(); on.status(status) }
+  function hush() { ready = false; ids.clear() }
+  function part(p) { const id = ids.get(p.id); if (id && ids.delete(p.id)) say({t: 'leave', id}) }
+  // Somebody did something, or is new to the game. A page that was loaded again comes back with another number.
+  function hear(p) {
+    if (!ready || p.isMe || p.role === 'screen') return
+    if (p.n === me && p.id < room.me.id) return greet(true) // both came in the same millisecond, so this one takes another number
+    if (shown(p) && ids.get(p.id) === p.n) return say({t: 'snap', players: [[p.n, p.s]], jump: clock.hear(room.now(), now())})
+    part(p); if (shown(p) && p.n !== me && ![...ids.values()].includes(p.n)) { ids.set(p.id, p.n); say({t: 'join', player: seen(p)}) }
+  }
+  // Numbers count up with the time, so whoever has the lowest has been here the longest.
+  function greet(anew) {
+    const others = room.others.filter(shown), taken = others.map(p => p.n)
+    if (!me || anew) { me = 1 + Math.floor(room.now()) % TOP; while (taken.includes(me)) me = me % TOP + 1; room.set({n: me}) }
+    ids.clear(); const players = []; for (const p of others) if (p.n !== me && ![...ids.values()].includes(p.n)) { ids.set(p.id, p.n); players.push(seen(p)) }
+    ready = true; tries = 0; clock.forget(); on.status('online', detail)
+    say({t: 'snap', players: [], jump: clock.hear(room.now(), now())}); say({t: 'welcome', id: me, room: room.code, players})
+  }
+  function enter(found, n) {
+    room = found; me = 0; detail = n > 1 ? '~' + n : ''; const mine = run => (...a) => { if (room === found && !over) run(...a) }
+    const list = () => { if (n && room.isHost) room.makePublic({kitchen: n}) }
+    room.on('change', mine(hear)); room.on('away', mine(part)); room.on('leave', mine(part)); room.on('host', mine(list))
+    room.on('event', mine((e, from) => { const id = ids.get(from.id); if (ready && id && typeof e === 'object' && e !== null && !Array.isArray(e)) say({t: 'event', from: id, e}) }))
+    room.on('offline', mine(() => { hush(); on.status('offline') }))
+    room.on('online', mine(() => queueMicrotask(mine(() => { if (door.sdk.room === room) greet() })))) // once the SDK has caught up with who is here
+    room.on('end', mine(reason => {
+      room = null; if (reason === 'removed') door.forget()
+      if (reason === 'left' || reason === 'ended') { hush(); on.status('offline'); return later() }
+      finish(reason === 'moved' ? 'elsewhere' : 'refused')
+    }))
+    list(); greet()
+  }
   async function connect() {
-    on.status('connecting'); const pass = await session(); if (over) return
-    if (!pass) { if (tries) return later(); over = true; return on.status('none') }
-    const mine = socket = open(pass.server); let code = ''
-    mine.onopen = () => write({t: 'hello', v: 1, ticket: pass.ticket, world, profile: {}})
-    mine.onmessage = e => {
-      if (socket !== mine || typeof e.data !== 'string') return; const m = read(e.data); if (!m) return
-      if (m.t === 'error') { code = m.code; return }
-      if (m.t === 'welcome') { tries = 0; clock.forget(); on.status('online', m.room) }
-      if (m.t === 'snap') m.jump = clock.hear(m.time, now())
-      on.message(m, now())
-    }
-    mine.onclose = e => {
-      if (socket !== mine) return; socket = null; if (over) return
-      if (FINAL.includes(e.code) || code === 'full' || code === 'version') { over = true; on.status(e.code === REPLACED ? 'elsewhere' : code === 'full' || e.code === 4503 ? 'full' : 'refused'); return }
-      on.status('offline'); later()
-    }
+    const mine = ++turn; clearTimeout(timer); on.status('connecting')
+    try {
+      const {room: found, n} = await door.find()
+      if (over) { if (found !== door.friends) found.leave(); return }
+      if (mine === turn && found !== room) enter(found, n)
+    } catch (e) { if (!over && mine === turn) finish(e.reason === 'full' ? 'full' : 'refused') }
   }
   const later = () => { clearTimeout(timer); timer = setTimeout(connect, AGAIN[Math.min(tries++, AGAIN.length - 1)]) }
-  return {clock, connect, write, get online() { return socket?.readyState === 1 },
-    state: s => write({t: 'state', s}),
-    // The server drops what goes over its limit without a word, so it is kept under it here. What is held back is sent again anyway.
-    event(e) { const t = now(); while (sent.length && sent[0] <= t - 1000) sent.shift(); if (sent.length >= EVENTS || !write({t: 'event', e})) return false; sent.push(t); return true },
+  return {clock, connect, get online() { return online() },
+    state(s) { if (!online()) return false; room.set({s}); return true },
+    // What is held back is sent again anyway.
+    event(e) { const t = now(); while (sent.length && sent[0] <= t - 1000) sent.shift(); if (sent.length >= EVENTS || !online()) return false; room.send('event', e); sent.push(t); return true },
     // Leaves the table for now. A page that comes back finds its way in again by itself.
-    leave() { socket?.close() },
-    close() { over = true; clearTimeout(timer); socket?.close(); socket = null }}
+    leave() { room?.leave() },
+    // To the friends who have just opened a kitchen of their own.
+    move(found) { if (over || found === room) return; turn++; clearTimeout(timer); enter(found, 0) },
+    close() { over = true; clearTimeout(timer); hush(); door.forget(); const was = room; room = null; was?.leave() }}
 }

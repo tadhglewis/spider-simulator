@@ -5,7 +5,7 @@ import {START} from '../player.js'
 import {blow} from '../swatter.js'
 import {ROUND, LESSON} from '../round.js'
 import {createTable, spot, swatTimes, CAUGHT, FLY} from './table.js'
-import {createWire, createClock, ticket, worldOf} from './wire.js'
+import {createWire, createClock} from './wire.js'
 import {createRival, createSpace, shade, COLOURS, LAYER, HAIRS} from './rivals.js'
 import {screen as hairScreen} from '../hair.js'
 import {coat} from '../coats.js'
@@ -46,7 +46,7 @@ export function guestColour(colour, all, notes) {
   return pick([colour, ...worn], unseen) || pick(worn, unseen) || pick([colour, ...worn]) || 1
 }
 
-export function join({room, dev, game, scene, camera, bvh, player, flies: own, swatter: tool, caught, beaten, earn, onBeat, tufts, struckFrom, dressTag, toast, hint, audio, exposed, coarse, tape, shelf}) {
+export function join({door, game, scene, camera, bvh, player, flies: own, swatter: tool, caught, beaten, earn, onBeat, tufts, struckFrom, dressTag, toast, hint, audio, exposed, coarse, tape, shelf}) {
   const rivals = new Map(), leaving = new Set(), names = new Map(), people = [], frustum = new T.Frustum(), m4 = new T.Matrix4(), v = new V(), list = document.createElement('ul'), css = n => '#' + shade(n).toString(16).padStart(6, '0')
   list.id = 'rivals'; document.body.append(list); camera.layers.enable(LAYER)
   const run = {life: 0, entered: false} // how often this player has come in, and whether it is in or only in the menu
@@ -159,8 +159,8 @@ export function join({room, dev, game, scene, camera, bvh, player, flies: own, s
     for (const g of guests) if (!g.fell && !g.out && blow(v.fromArray(g.state.at), tool.at, tool.yaw, tool.top).hit) { const p = g.flat = {...g.body.track.at(now), flat: true, vel: [0, 0, 0], speed: 0, mode: 'ground', flight: 0, crouch: 0, ready: 0}; g.fell = now; g.body.track = {list: [], at: () => p}; g.state.flat = g.state.over = true; g.brawl = null; table.dismiss(g.id) }
   }
 
-  const SAY = {none: ['The shared kitchen is only on Open Web Arcade. Hunting alone', true], full: ['The kitchen is full. Hunting alone', true], elsewhere: ['You are in the kitchen in another tab', true], refused: ['The kitchen could not be reached. Hunting alone', true], offline: ['Connection lost. Hunting alone for now', true]}
-  const wire = createWire({world: worldOf(room), session: () => ticket(window, {dev}), clock, on: {message, status(name, detail) {
+  const SAY = {full: ['The kitchen is full. Hunting alone', true], elsewhere: ['You are in the kitchen in another tab', true], refused: ['The kitchen could not be reached. Hunting alone', true], offline: ['Connection lost. Hunting alone for now', true]}
+  const wire = createWire({door, clock, on: {message, status(name, detail) {
     const back = status === 'offline'; if (name === 'connecting' || name === status) return; status = name
     if (name !== 'online') { clear(); arrive([], here()); if (run.entered) toast(...SAY[name], 2600) } // the menu says it in its own words
     else if (run.entered && back) toast('Back in the kitchen'); else if (/~\d+$/.test(detail)) toast('That kitchen was full. This is the next one', false, 2600)

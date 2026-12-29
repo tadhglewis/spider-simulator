@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createTable, settle, pack, unpack, spot, COUNT, STALE, CALM, VACANT, BYTES, SILENT, CAUGHT, FLY, PUT} from '../src/net/table.js'
 import {createTrack, between, pack as packState, unpack as unpackState, STATE, LAG} from '../src/net/track.js'
-import {createClock, createWire, read, ticket, worldOf, roomOf, OPEN, EVENTS} from '../src/net/wire.js'
+import {createClock, createWire, createDoor, kitchen as codeOf, EVENTS, SEATS} from '../src/net/wire.js'
 
 const dice = (n = 7) => () => (n = n * 16807 % 2147483647) / 2147483647
 // Players in one kitchen. `late` is how long a message takes from one to another, `lose` decides which ones never arrive. Who is only in the `menu` is
@@ -189,25 +189,64 @@ test('other spiders are drawn between places they were at', () => {
 test('the clock follows the least late message', () => {
   const c = createClock(1000), r = dice(4); assert.equal(c.set, false); assert.ok(Math.abs(c.hear(900_000, 50) - 898_950) < 1e-6); for (let n = 1; n < 200; n++) c.hear(900_000 + n * 50, 50 + n * 50 - 20 + r() * 80); const off = c.at(0) - 899_950; assert.ok(off > 0 && off <= 20, 'off by ' + off)
 })
-test('only what the protocol allows gets in', () => {
-  for (const bad of ['', '{', '[]', '{"t":"join"}', '{"t":"event","from":"1"}', '{"t":"snap","players":[]}', '{"t":"welcome","id":7}', '{"t":"what"}']) assert.equal(read(bad), null)
-  assert.deepEqual(read('{"t":"snap","time":5,"players":[["a",1,2],["!",3]]}').players, [[10, [1, 2]]]); assert.equal(read('{"t":"join","player":{"id":"z","name":"Mia"}}').player.id, 35)
-  assert.equal(roomOf('Mia & Bo\'s table!'), 'mia-bo-s-table'); assert.equal(worldOf('Mia & Bo\'s table!'), 'mia-bo-s-table-w'); for (const all of ['', null, 'Kitchen', 'breakfast']) assert.equal(worldOf(all), OPEN, 'everybody is in the same one'); assert.match(worldOf('ü'.repeat(80) + 'x'.repeat(80)), /^[a-z0-9-]{1,32}$/)
+// The SDK of Devs Listened, as far as the wire uses it. Pages with the same `server` can meet.
+function sdkOn(server, name, more = {}) {
+  const page = {name, invitedTo: null, room: null, ...more,
+    withFriends(options, run, failed) { page.invite = () => open(options).then(run, failed); if (page.invitedTo) open({...options, code: page.invitedTo}).then(room => { page.invitedTo = null; run(room) }, e => { page.invitedTo = null; failed(e) }) },
+    publicRooms: async () => { if (server.down) throw Object.assign(new Error(), {reason: 'offline'}); return [...server.rooms].filter(([, r]) => r.about).map(([code, r]) => ({code, players: r.pages.length, maxPlayers: r.max})) },
+    join: o => open(o)}
+  async function open({code = 'PRIV' + server.rooms.size, create, maxPlayers, name}) {
+    await null; const fail = reason => { throw Object.assign(new Error(reason), {reason}) }; if (server.down) fail('offline')
+    let r = server.rooms.get(code); if (!r) { if (!create && page.invitedTo === code) fail('not-found'); server.rooms.set(code, r = {pages: [], max: maxPlayers}) }
+    if (r.pages.length >= r.max) fail('full'); page.room?.leave()
+    const hears = {}, id = 'id' + ++server.last, room = {code, link: 'https://site.test/join/' + code, now: () => server.t++, on(e, run) { (hears[e] ??= []).push(run) }, emit(e, ...a) { for (const run of hears[e] || []) run(...a) },
+      get me() { return room.players.find(p => p.isMe) }, get players() { return r.pages.map(o => o === room ? {...o.values, id: o.id, name: o.name, isMe: true} : {...o.values, id: o.id, name: o.name}) }, get others() { return room.players.filter(p => !p.isMe) }, get isHost() { return r.pages[0] === room },
+      set(v) { Object.assign(room.values, v); for (const o of r.pages) if (o !== room) o.emit('change', {...room.values, id, name: room.name}) }, send(e, d) { for (const o of r.pages) if (o !== room) o.emit(e, d, {id}) }, makePublic(about) { r.about = about },
+      leave() { r.pages.splice(r.pages.indexOf(room), 1); if (!r.pages.length) server.rooms.delete(code); page.room = null; for (const o of r.pages) o.emit('leave', {id}); if (r.pages[0]) for (const o of r.pages) o.emit('host', {}); room.emit('end', 'left') }, id, name, values: {}}
+    r.pages.push(room); page.room = room; return room
+  }
+  return page
+}
+const S = Array(STATE).fill(1), soon = (ms = 5) => new Promise(r => setTimeout(r, ms)), serverOf = () => ({rooms: new Map(), t: 1_000_000, last: 0, down: false}), keep = () => { const m = new Map(); return {getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: k => m.delete(k)} }
+function pageOn(server, name, {store = keep(), ...more} = {}) {
+  const said = [], got = [], sdk = sdkOn(server, name, more), door = createDoor(sdk, {store, host: 'spider.test'}), wire = createWire({door, on: {status: s => said.push(s), message: m => got.push(m)}})
+  door.arrived = room => wire.move(room); return {said, got, sdk, door, wire, store, last: t => got.filter(m => m.t === t).at(-1)}
+}
+test('strangers meet in one kitchen, which is public, and go to the next one when it is full', async () => {
+  const s = serverOf(), a = pageOn(s, 'Mia'), b = pageOn(s, ''); await a.wire.connect(); a.wire.state(S); await b.wire.connect(); b.wire.state(S)
+  assert.deepEqual([...s.rooms.keys()], [codeOf(1, 'x')]); assert.ok(s.rooms.get('SPIDER').about); assert.deepEqual(a.said, ['connecting', 'online'])
+  assert.deepEqual(b.last('welcome').players, [{id: a.last('welcome').id, name: 'Mia', state: S}]); assert.equal(a.last('join').player.name, 'Spider'); assert.ok(b.last('welcome').id > a.last('welcome').id, 'who has been here longest has the lowest number')
+  assert.ok(b.wire.event({k: 'x'})); assert.deepEqual(a.last('event'), {t: 'event', from: b.last('welcome').id, e: {k: 'x'}}); a.wire.state(S.map(() => 2)); assert.deepEqual(b.last('snap').players, [[a.last('welcome').id, S.map(() => 2)]])
+  s.rooms.get('SPIDER').max = 2; const c = pageOn(s, 'Leo'); await c.wire.connect(); assert.equal(c.sdk.room.code, 'SPIDER2'); assert.ok(s.rooms.get('SPIDER2').about); assert.equal(codeOf(1, 'spider--pr-3.site.test'), 'SPIDERT'); assert.ok(codeOf(9, 'a--b').length <= 8); assert.ok(SEATS <= 16)
+  a.wire.close(); assert.equal(b.last('leave').id, a.last('welcome').id); b.wire.close(); c.wire.close()
 })
-test('no ticket, no connection', async () => {
-  const win = {location: {search: '?room=x&mp=ws://127.0.0.1:1/v1/spider-simulator'}}; win.parent = win; assert.equal(await ticket(win), null, 'a shipped game takes no server from its address'); assert.equal((await ticket(win, {dev: true})).server, 'ws://127.0.0.1:1/v1/spider-simulator')
-  assert.equal(await ticket({location: {search: ''}, OWA: {realtime: {session: async () => ({server: 'http://x', ticket: 't'})}}}), null); assert.equal(await ticket({location: {search: ''}, OWA: {realtime: {session() { throw new Error('not signed in') }}}}), null); let opened = 0; const said = []
-  await createWire({world: 'x', session: async () => null, on: {status: s => said.push(s), message() {}}, open: () => { opened++; return {} }}).connect(); assert.equal(opened, 0); assert.deepEqual(said, ['connecting', 'none'])
+test('friends get a kitchen of their own, also after a reload, and nobody else is sent there', async () => {
+  const s = serverOf(), a = pageOn(s, 'Mia'); await a.sdk.invite(); await a.wire.connect(); a.wire.state(S); const code = a.sdk.room.code; assert.notEqual(code, 'SPIDER'); assert.equal(s.rooms.get(code).about, undefined)
+  const b = pageOn(s, 'Leo', {invitedTo: code}); await b.wire.connect(); b.wire.state(S); assert.equal(b.sdk.room.code, code); assert.equal(a.last('join').player.name, 'Leo')
+  const c = pageOn(s, 'Kim'); await c.wire.connect(); assert.equal(c.sdk.room.code, 'SPIDER')
+  b.sdk.room.leave(); assert.equal(b.said.at(-1), 'offline'); b.wire.close = () => {}; const again = pageOn(s, 'Leo', {store: a.store}); await again.wire.connect(); assert.equal(again.sdk.room.code, code)
+  a.wire.close(); assert.equal(a.store.getItem('spider-kitchen'), null, 'whoever goes to the timed hunt has left their friends'); again.wire.close(); c.wire.close(); await b.door.find().then(({room}) => room.leave())
 })
-test('says hello the way the server wants it, and holds back before the limit', async () => {
-  const out = [], said = []; let t = 0; const socket = {readyState: 1, send: m => out.push(JSON.parse(m)), close() {}}, w = createWire({world: 'x', session: async () => ({server: 'wss://a', ticket: 'owa1.a.b'}), now: () => t, open: () => socket, on: {status: s => said.push(s), message() {}}})
-  await w.connect(); socket.onopen(); assert.deepEqual(out, [{t: 'hello', v: 1, ticket: 'owa1.a.b', world: 'x', profile: {}}]); for (let i = 0; i < 40; i++) w.event({k: 'x'}); assert.equal(out.length, 1 + EVENTS); t = 1001; assert.ok(w.event({k: 'x'}))
-  socket.onclose({code: 4409}); assert.equal(said.at(-1), 'elsewhere')
+test('an invitation to a kitchen that is gone leads to the open one', async () => {
+  const s = serverOf(), a = pageOn(s, 'Mia', {invitedTo: 'GONE'}); await a.wire.connect(); assert.equal(a.sdk.room.code, 'SPIDER'); a.wire.close()
+})
+test('friends who open a kitchen while somebody is in the open one move there', async () => {
+  const s = serverOf(), a = pageOn(s, 'Mia'), b = pageOn(s, 'Leo'); await a.wire.connect(); await b.wire.connect(); await a.sdk.invite(); assert.notEqual(a.sdk.room.code, 'SPIDER'); assert.equal(a.said.at(-1), 'online'); assert.equal(a.wire.online, true); await soon(1100); assert.notEqual(a.sdk.room.code, 'SPIDER'); a.wire.close(); b.wire.close()
+})
+test('without the server there is only the timed hunt, and without the SDK no way in', async () => {
+  const s = serverOf(); s.down = true; const a = pageOn(s, 'Mia'); await a.wire.connect(); assert.deepEqual(a.said, ['connecting', 'refused']); assert.equal(createDoor(undefined), null)
+})
+test('holds back before the limit, and lets nothing in that is not a state or an event', async () => {
+  const s = serverOf(), a = pageOn(s, 'Mia'), b = pageOn(s, 'Leo'); await a.wire.connect(); assert.equal(a.wire.event({k: 'x'}), true); for (let i = 0; i < 40; i++) a.wire.event({k: 'x'}); assert.equal(a.wire.event({k: 'x'}), false)
+  await b.wire.connect(); b.sdk.room.send('event', {k: 'x'}); assert.equal(a.last('event'), undefined, 'not from somebody the game does not know'); b.sdk.room.set({n: 'x', s: S}); b.sdk.room.set({n: 900_000_001}); assert.equal(a.last('join'), undefined); b.sdk.room.set({n: a.last('welcome').id + 5}); assert.ok(a.last('join')); b.sdk.room.send('event', 'x'); assert.equal(a.last('event'), undefined)
+  a.sdk.room.emit('end', 'moved'); assert.equal(a.said.at(-1), 'elsewhere'); b.wire.close()
+})
+test('a lost connection is offline, and everybody is there again after it', async () => {
+  const s = serverOf(), a = pageOn(s, 'Mia'), b = pageOn(s, 'Leo'); await a.wire.connect(); a.wire.state(S); await b.wire.connect(); b.wire.state(S); const {id} = a.last('welcome'), {room} = a.sdk
+  a.sdk.room = null; room.emit('offline'); assert.equal(a.said.at(-1), 'offline'); assert.equal(a.wire.event({k: 'x'}), false); a.sdk.room = room; room.emit('online'); await soon(); assert.equal(a.said.at(-1), 'online'); assert.equal(a.last('welcome').players.length, 1); assert.equal(a.last('welcome').id, id); a.wire.close(); b.wire.close()
 })
 test('somebody who leaves the page hangs up, and comes back when the page does', async () => {
-  const said = []; let opened = 0, socket; const open = () => { opened++; return socket = {readyState: 1, send() {}, close() { this.readyState = 3; this.onclose({code: 1005}) }} }
-  const w = createWire({world: 'x', session: async () => ({server: 'wss://a', ticket: 'owa1.a.b'}), open, on: {status: s => said.push(s), message() {}}})
-  await w.connect(); w.leave(); assert.equal(w.online, false); assert.equal(said.at(-1), 'offline'); await new Promise(r => setTimeout(r, 1150)); assert.equal(opened, 2); assert.equal(w.online, true); w.close()
+  const s = serverOf(), a = pageOn(s, 'Mia'); await a.wire.connect(); a.wire.leave(); assert.equal(a.wire.online, false); assert.equal(a.said.at(-1), 'offline'); await soon(1150); assert.equal(a.said.at(-1), 'online'); assert.equal(a.wire.online, true); a.wire.close()
 })
 test('if the next in line is frozen too, someone else hosts', () => {
   const k = kitchen(), a = k.join(), b = k.join(), c = k.join(); start(k); a.asleep = b.asleep = true; k.run(SILENT * 2 + 800); assert.ok(c.table.hosting()); b.asleep = false; k.run(1500); assert.ok(!b.table.hosting()); assert.equal(b.table.host, c.id)
